@@ -1,0 +1,113 @@
+name: Publier sur le depot APT
+
+# Reusable workflow partage par les applications de bureau BREIZHZION : la logique de
+# publication est strictement identique pour toutes, seule la cle SSH differe (une cle
+# DEDIEE a commande forcee par depot, qui ne peut rien faire d'autre que publier LE paquet de ce
+# produit precis). `secrets: inherit` cote appelant transmet AXOLOTL_APT_KEY/HOST/USER.
+#
+# Suppose une Release GitHub deja publiee pour `inputs.tag` (le job appelant porte
+# `needs: <job de build>`, qui cree la release avant que celui-ci ne demarre).
+#
+# ⚠️ **`tag` est un INPUT explicite, jamais derive de `github.ref_name` ici** : beammeup accepte
+# un tag choisi a la main sur un `workflow_dispatch` (sans vrai tag git), donc son `ref_name`
+# vaut le nom de la branche, pas le tag a publier. Les appelants qui publient toujours depuis un
+# vrai tag (oyant-desktop) passent simplement `tag: ${{ github.ref_name }}`.
+#
+# ⚠️ Asset telecharge par l'API REST (curl), pas `gh release download` : la presence de la CLI
+# `gh` sur tous les runners self-hosted du parc n'est pas garantie, `curl`+`python3` le sont
+# (deja utilises partout ailleurs dans ces memes workflows).
+
+on:
+  workflow_call:
+    inputs:
+      tag:
+        description: 'Tag de la release a publier (ex: v1.2.3)'
+        type: string
+        required: true
+      runner:
+        description: >-
+          JSON pour runs-on (ex: "ubuntu-latest" ou ["self-hosted","Linux","X64"]).
+          Depot public -> ubuntu-latest. Depot prive -> self-hosted (meme cle restreinte,
+          mais le reste du parc n'utilise jamais de runner GitHub-hoste pour un depot prive).
+        type: string
+        required: false
+        default: '"ubuntu-latest"'
+    secrets:
+      AXOLOTL_APT_KEY:
+        required: true
+      AXOLOTL_HOST:
+        required: true
+      AXOLOTL_USER:
+        required: true
+
+jobs:
+  publier:
+    name: Depot apt
+    runs-on: ${{ fromJSON(inputs.runner) }}
+    timeout-minutes: 10
+    steps:
+      # Refuse plutot que d'echouer a moitie : sans ce controle, un secret absent ou place en
+      # placeholder (`gh secret set NAME --body -` ecrit le caractere "-" litteral, pas une
+      # chaine vide) part jusqu'a `ssh` et echoue loin de sa cause. Emprunte a noisecrypt
+      # (seul depot du parc a l'avoir eu avant cette fusion).
+      - name: Verifier la configuration
+        env:
+          CLE: ${{ secrets.AXOLOTL_APT_KEY }}
+          HOTE: ${{ secrets.AXOLOTL_HOST }}
+          UTILISATEUR: ${{ secrets.AXOLOTL_USER }}
+        run: |
+          manquants=""
+          for n in CLE HOTE UTILISATEUR; do
+            v="${!n:-}"
+            if [ -z "$v" ] || [ "$v" = "-" ]; then manquants="$manquants $n"; fi
+          done
+          if [ -n "$manquants" ]; then
+            echo "::error title=Non configure::Publication apt non configuree. Secrets absents ou placeholder:$manquants. La cle doit etre dediee, restreinte cote serveur par une commande forcee limitee a CE produit."
+            exit 1
+          fi
+
+      # Tous les .deb de la release, pas seulement le premier : noisecrypt en publie deux
+      # (amd64 + arm64) dans la MEME release. Un depot qui n'en garde qu'un laisse l'autre
+      # architecture sans mise a jour, en silence.
+      - name: Recuperer les .deb de la release
+        id: debs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="${{ inputs.tag }}"
+          repo="${{ github.repository }}"
+          mkdir -p debs
+          curl -sS -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/$repo/releases/tags/$tag" \
+            | python3 -c "import json,sys; d=json.load(sys.stdin); [print(a['url'], a['name']) for a in d['assets'] if a['name'].endswith('.deb')]" > debs/liste.txt
+          if [ ! -s debs/liste.txt ]; then
+            echo "::error::aucun .deb dans la release $tag"
+            exit 1
+          fi
+          while read -r url nom; do
+            curl -sSL -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/octet-stream" \
+              -o "debs/$nom" "$url"
+          done < debs/liste.txt
+          ls -la debs/
+
+      # Un appel SSH par paquet : chacun part sur l'ENTREE STANDARD, la commande forcee cote
+      # serveur verifie son nom et appelle reprepro elle-meme. Meme si cette cle fuite, elle ne
+      # peut STRICTEMENT rien faire d'autre que publier le paquet de CE produit : pas de shell,
+      # pas de lecture de fichier, pas de redirection de port.
+      - name: Publier via la cle restreinte
+        env:
+          CLE: ${{ secrets.AXOLOTL_APT_KEY }}
+          HOTE: ${{ secrets.AXOLOTL_HOST }}
+          UTILISATEUR: ${{ secrets.AXOLOTL_USER }}
+        run: |
+          set -euo pipefail
+          echo "$CLE" > /tmp/cle_apt
+          chmod 600 /tmp/cle_apt
+          for deb in debs/*.deb; do
+            echo "Publication de $deb"
+            ssh -i /tmp/cle_apt -o StrictHostKeyChecking=accept-new -o BatchMode=yes \
+                "$UTILISATEUR@$HOTE" < "$deb"
+          done
+          rm -f /tmp/cle_apt
+          echo "Publie sur https://apt.breizhzion.com"

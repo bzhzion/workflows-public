@@ -1,0 +1,146 @@
+name: Construire et publier le paquet pacman
+
+# Reusable workflow partage par les applications de bureau BREIZHZION : meme principe
+# que publish-apt.yml (cle SSH DEDIEE a commande forcee par produit, `secrets: inherit` cote
+# appelant, `tag` en input explicite plutot que derive de `github.ref_name` — voir l'en-tete de
+# publish-apt.yml pour le motif, beammeup s'appuyant sur un tag choisi a la main).
+#
+# Le binaire est extrait du `.deb` de la release (dpkg-deb -x) : aucun des depots appelants ne
+# garantit un asset binaire brut sur ses releases, et c'est la seule source commune a tous.
+#
+# `scripts/preparer-pkgbuild.py` est CHECKOUT depuis le depot APPELANT (le contexte
+# `actions/checkout` d'un reusable workflow suit le depot/ref de l'appelant, pas celui de
+# `bzhzion/workflows-public`) : chaque produit garde son propre PKGBUILD et son propre script, avec la
+# meme interface CLI (`--version --binaire --destination`) standardisee le 2026-12-02.
+
+on:
+  workflow_call:
+    inputs:
+      tag:
+        description: 'Tag de la release a publier (ex: v1.2.3)'
+        type: string
+        required: true
+      produit:
+        description: >-
+          Nom du produit (ex: oyant, beammeup, noisecrypt). Nomme le conteneur Docker ;
+          le PKGBUILD attendu est packaging/pacman/<produit>-bin/PKGBUILD dans le depot appelant.
+        type: string
+        required: true
+      runner:
+        description: >-
+          JSON pour runs-on. Depot public -> ubuntu-latest. Depot prive -> self-hosted : le
+          conteneur Docker evite les runners GitHub-hostes la ou un depot public les utilise.
+        type: string
+        required: false
+        default: '"ubuntu-latest"'
+    secrets:
+      AXOLOTL_PACMAN_KEY:
+        required: true
+      AXOLOTL_HOST:
+        required: true
+      AXOLOTL_USER:
+        required: true
+
+jobs:
+  publier:
+    name: Depot pacman
+    runs-on: ${{ fromJSON(inputs.runner) }}
+    timeout-minutes: 15
+    steps:
+      # Refuse plutot que d'echouer a moitie : sans ce controle, un secret absent ou place
+      # en placeholder (`gh secret set NAME --body -` ecrit le caractere "-" litteral, pas
+      # une chaine vide) part jusqu'a `ssh` et echoue loin de sa cause, en ayant deja
+      # construit le paquet. Emprunte a noisecrypt (seul depot du parc a l'avoir).
+      - name: Verifier la configuration
+        env:
+          CLE: ${{ secrets.AXOLOTL_PACMAN_KEY }}
+          HOTE: ${{ secrets.AXOLOTL_HOST }}
+          UTILISATEUR: ${{ secrets.AXOLOTL_USER }}
+        run: |
+          manquants=""
+          for n in CLE HOTE UTILISATEUR; do
+            v="${!n:-}"
+            if [ -z "$v" ] || [ "$v" = "-" ]; then manquants="$manquants $n"; fi
+          done
+          if [ -n "$manquants" ]; then
+            echo "::error title=Non configure::Publication pacman non configuree. Secrets absents ou placeholder:$manquants. La cle doit etre dediee, restreinte cote serveur par une commande forcee limitee a CE produit."
+            exit 1
+          fi
+
+      - uses: actions/checkout@v7
+
+      # Filtre `_amd64.deb` et pas `.deb` seul : noisecrypt publie amd64 ET arm64 dans la
+      # MEME release, et un depot pacman du parc n'existe qu'en x86_64 (voir PKGBUILD,
+      # `arch=('x86_64')`). Prendre le premier `.deb` venu risquerait d'extraire un binaire
+      # arm64 et de le faire passer pour x86_64.
+      - name: Recuperer le .deb amd64 de la release et en extraire le binaire
+        id: bin
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="${{ inputs.tag }}"
+          repo="${{ github.repository }}"
+          url=$(curl -sS -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/$repo/releases/tags/$tag" \
+            | python3 -c "import json,sys; d=json.load(sys.stdin); assets=[a for a in d['assets'] if a['name'].endswith('.deb')]; amd64=[a for a in assets if 'amd64' in a['name']]; print((amd64 or assets)[0]['url'])")
+          curl -sSL -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/octet-stream" -o paquet.deb "$url"
+          dpkg-deb -x paquet.deb extrait
+          binaire=$(find extrait/usr/bin -type f | head -1)
+          echo "Binaire extrait: $binaire"
+          echo "binaire=$binaire" >> "$GITHUB_OUTPUT"
+
+      # Le paquet se construit dans un conteneur Arch, fichiers copies par `docker cp` et pas
+      # montes en `-v` : une copie ne suppose rien des permissions de l'hote. `makepkg` ne
+      # telecharge pas les `source` du PKGBUILD, il trouve le binaire et l'icone deja poses sous
+      # leur nom exact dans le repertoire de construction.
+      - name: Preparer le PKGBUILD
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          python3 scripts/preparer-pkgbuild.py \
+            --version "${TAG#v}" \
+            --binaire "${{ steps.bin.outputs.binaire }}" \
+            --destination pacman-build
+
+      - name: Construire le paquet Arch
+        env:
+          PRODUIT: ${{ inputs.produit }}
+        run: |
+          set -euo pipefail
+          conteneur="batisseur-arch-$PRODUIT"
+          docker run -d --name "$conteneur" archlinux:base-devel sleep 900
+          docker exec "$conteneur" useradd -m batisseur
+          docker cp pacman-build "$conteneur:/home/batisseur/construction"
+          docker exec "$conteneur" chown -R batisseur:batisseur /home/batisseur/construction
+
+          # ⚠️ Dependances VERIFIEES contre les depots Arch a chaque construction, et DERIVEES
+          # du PKGBUILD plutot que recopiees ici : un nom de paquet qui disparait ou change
+          # amont ferait sinon une installation qui reussit et une application qui refuse de
+          # demarrer en nommant un `.so`, loin de sa cause.
+          docker exec "$conteneur" pacman -Sy --noconfirm >/dev/null
+          docker exec -w /home/batisseur/construction "$conteneur" \
+            bash -c 'source PKGBUILD && pacman -Si "${depends[@]}" >/dev/null'
+
+          # `--nodeps` : la verification ci-dessus suffit, ce paquet repackage un binaire deja
+          # lie, rien n'est compile ici.
+          docker exec -u batisseur -w /home/batisseur/construction "$conteneur" makepkg -f --nodeps
+          nom=$(docker exec -u batisseur -w /home/batisseur/construction "$conteneur" \
+                  bash -c 'ls -1 *.pkg.tar.zst' | tr -d '\r')
+          docker cp "$conteneur:/home/batisseur/construction/$nom" "$nom"
+          docker rm -f "$conteneur"
+          echo "PAQUET=$nom" >> "$GITHUB_ENV"
+
+      - name: Publier via la cle restreinte
+        env:
+          CLE: ${{ secrets.AXOLOTL_PACMAN_KEY }}
+          HOTE: ${{ secrets.AXOLOTL_HOST }}
+          UTILISATEUR: ${{ secrets.AXOLOTL_USER }}
+        run: |
+          set -euo pipefail
+          echo "$CLE" > /tmp/cle_pacman
+          chmod 600 /tmp/cle_pacman
+          ssh -i /tmp/cle_pacman -o StrictHostKeyChecking=accept-new -o BatchMode=yes \
+              "$UTILISATEUR@$HOTE" < "$PAQUET"
+          rm -f /tmp/cle_pacman
+          echo "Publie sur https://pacman.breizhzion.com"

@@ -9,6 +9,13 @@ versions : les appelants épinglent `@main`.
 
 ### Ajouté
 
+- **`security-scan.yml`** : failles connues et corrigeables des dépendances et d'une image, par
+  Trivy 0.77.0 épinglé par empreinte et lancé en conteneur (`docker cp`, pas de montage). Échoue
+  sur une panne de l'outil comme sur une faille au seuil. **`test-security-scan.yml`** le prouve
+  rouge et vert (run du 2026-12-14 : `sain` vert, `vulnerable` rouge sur PyYAML 5.3, `image`
+  vert). Pilote sur un dépôt privé, runner self-hosted conteneurisé : vert, manifeste et image
+  privée lus.
+
 - **`publish-apt.yml` et `publish-pacman.yml`**, déplacés depuis un dépôt privé de
   l'organisation : un dépôt public ne peut pas appeler un workflow réutilisable privé, et
   GitHub refuse alors le fichier appelant tout entier (« workflow was not found ») sans lancer

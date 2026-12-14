@@ -1,8 +1,8 @@
 # workflows-public
 
-Workflows GitHub Actions **réutilisables** de BREIZHZION pour publier les applications de bureau
-sur les dépôts de paquets `apt.breizhzion.com` et `pacman.breizhzion.com`, appelés par les
-dépôts d'applications via `uses:`.
+Workflows GitHub Actions **réutilisables** de BREIZHZION, appelés par les dépôts via `uses:` :
+publication des applications de bureau sur `apt.breizhzion.com` et `pacman.breizhzion.com`, et
+analyse de sécurité des dépendances et des images.
 
 ## Pourquoi un dépôt public
 
@@ -47,6 +47,51 @@ partir du `packaging/pacman/<produit>-bin/PKGBUILD` **du dépôt appelant** (pr�
 | `runner` | `"ubuntu-latest"` | JSON pour `runs-on` |
 
 Secrets : `AXOLOTL_PACMAN_KEY`, `AXOLOTL_HOST`, `AXOLOTL_USER`.
+
+## `security-scan.yml`
+
+Cherche par Trivy les failles **connues et corrigeables** dans les dépendances déclarées du
+dépôt appelant (fichiers de verrouillage, `requirements.txt`…) et, si on le lui donne, dans une
+image publiée. Ne publie rien, ne modifie rien sur le runner. Rapport dans le résumé du job.
+
+| Entrée | Défaut | Rôle |
+|---|---|---|
+| `runner` | `"ubuntu-latest"` | JSON pour `runs-on` ; dépôt privé : `["self-hosted","Linux","X64","docker"]` |
+| `dossier` | `.` | dossier analysé |
+| `image` | vide | image à analyser ; privée sur ghcr.io : accorder `packages: read` |
+| `severites` | `CRITICAL,HIGH` | sévérités rapportées |
+| `seuil_echec` | `CRITICAL` | sévérités qui font échouer ; vide = rapport seul |
+
+- ⛔ **Trivy est épinglé par empreinte, en conteneur, jamais par `trivy-action`** : en mars 2026,
+  76 tags sur 77 de `trivy-action` ont été détournés pour voler les secrets des CI
+  (CVE-2026-33634). Monter la version, c'est relire l'empreinte sur deux registres.
+- ⛔ **Les fichiers entrent par `docker cp`, jamais par un montage** : sur un runner conteneurisé,
+  un montage ne montre aucun fichier, et un scanner qui ne voit rien rend « 0 faille ».
+- Une panne de Trivy fait échouer le job comme une panne, et un manifeste présent mais non
+  analysé est nommé dans le rapport.
+- Les identifiants GitHub ne partent que vers ghcr.io : ils valent pour tous les registres.
+- **Brancher un dépôt en `seuil_echec: ''`**, relever, puis passer bloquant une fois à zéro.
+- `test-security-scan.yml` (manuel) prouve le contrôle : `sain` vert, `vulnerable` ROUGE,
+  `image` vert. À relancer après toute modification.
+
+```yaml
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: '23 5 * * 1'
+  workflow_dispatch:
+permissions:
+  contents: read
+  packages: read
+jobs:
+  trivy:
+    uses: bzhzion/workflows-public/.github/workflows/security-scan.yml@main
+    with:
+      runner: '["self-hosted","Linux","X64","docker"]'
+      image: ghcr.io/bzhzion/<produit>:latest
+      seuil_echec: ''
+```
 
 ## Appel
 

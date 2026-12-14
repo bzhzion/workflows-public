@@ -1,0 +1,36 @@
+name: Test de security-scan
+
+# Prouve le controle dans les deux sens, a relancer apres toute modification de
+# security-scan.yml. Declenchement manuel seulement : le cas « vulnerable » DOIT etre rouge, et un
+# rouge attendu sur chaque push finirait par etre ignore.
+#
+# Resultat attendu :
+#   sain        vert   (aucune faille sur le temoin)
+#   vulnerable  ROUGE  (PyYAML 5.3, CVE-2020-14343 critique)
+#   image       vert   (image publique, rapport seul, prouve le chemin `image` sans identifiants)
+
+on:
+  workflow_dispatch:
+
+# Le workflow appele demande ces deux droits : l'appelant doit les accorder, sinon GitHub refuse.
+permissions:
+  contents: read
+  packages: read
+
+jobs:
+  sain:
+    uses: ./.github/workflows/security-scan.yml
+    with:
+      dossier: tests/securite/sain
+
+  vulnerable:
+    uses: ./.github/workflows/security-scan.yml
+    with:
+      dossier: tests/securite/vulnerable
+
+  image:
+    uses: ./.github/workflows/security-scan.yml
+    with:
+      dossier: tests/securite/sain
+      image: alpine:3.10
+      seuil_echec: ''

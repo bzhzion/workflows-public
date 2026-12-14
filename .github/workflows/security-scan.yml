@@ -1,0 +1,239 @@
+name: Analyse de securite (Trivy)
+
+# Workflow reutilisable : cherche les failles CONNUES dans les dependances declarees du depot
+# appelant (manifestes et fichiers de verrouillage) et, si on le lui donne, dans une image de
+# conteneur publiee. Il ne publie rien, ne deploie rien et ne modifie rien sur le runner.
+#
+# Pourquoi il existe : sur un depot du parc, 180 avis de securite se sont accumules en trois mois
+# sans que rien ne change dans le code et sans que rien ne le signale. Une faille connue arrive
+# PENDANT que le code dort : d'ou l'appel conseille sur `schedule`, en plus du push.
+#
+# Choix qui ne se retirent pas sans raison :
+#
+# - Trivy en CONTENEUR, epingle par EMPREINTE (`@sha256:`), jamais par tag, et jamais par
+#   `aquasecurity/trivy-action` ni `setup-trivy`. En mars 2026, une release piegee de Trivy et le
+#   detournement de 76 tags sur 77 de `trivy-action` ont vole les secrets des CI qui les
+#   appelaient (CVE-2026-33634, au catalogue KEV). Une empreinte ne se reecrit pas. Version 0.71.0
+#   au minimum (CVE-2026-54448). Empreinte relue le 2026-12-14, identique sur Docker Hub et sur
+#   ghcr.io/aquasecurity/trivy.
+#
+# - Les fichiers entrent dans le conteneur par `docker cp`, jamais par un montage de volume : sur
+#   un runner lui-meme conteneurise, le chemin vu par le demon Docker n'est pas celui du runner, et
+#   le conteneur ne voit AUCUN fichier. Un scanner qui ne voit rien rend « 0 faille ».
+#
+# - Une panne d'outil n'est jamais un resultat vide : Trivy tourne avec `--exit-code 0`, donc
+#   tout code non nul est une PANNE et fait echouer le job, avec un message qui le dit. Et si le
+#   depot contient des manifestes que Trivy n'a pas analyses, le rapport les nomme.
+#
+# - `--ignore-unfixed` : on ne signale que ce qu'une montee de version corrige. Une alerte sans
+#   correctif disponible ne se traite pas, et un controle toujours rouge finit ignore.
+#
+# - `seuil_echec` choisit les severites qui font ECHOUER le job, `severites` celles qui sont
+#   RAPPORTEES. Un depot qui n'est pas encore a zero se branche avec `seuil_echec: ''` (rapport
+#   seul), puis passe en bloquant une fois a zero.
+
+on:
+  workflow_call:
+    inputs:
+      runner:
+        description: >-
+          JSON pour runs-on. Depot public : "ubuntu-latest". Depot prive :
+          ["self-hosted","Linux","X64","docker"] (l'etiquette `docker` est obligatoire).
+        type: string
+        required: false
+        default: '"ubuntu-latest"'
+      dossier:
+        description: Dossier du depot a analyser, relatif a sa racine.
+        type: string
+        required: false
+        default: '.'
+      image:
+        description: >-
+          Image a analyser (ex: ghcr.io/bzhzion/produit:latest). Vide : pas d'analyse d'image.
+          Image privee sur ghcr.io : le job appelant doit accorder `packages: read`.
+        type: string
+        required: false
+        default: ''
+      severites:
+        description: Severites rapportees.
+        type: string
+        required: false
+        default: 'CRITICAL,HIGH'
+      seuil_echec:
+        description: >-
+          Severites qui font echouer le job, parmi celles rapportees. Vide : rapport seul,
+          le job ne tombe que sur une panne de l'outil.
+        type: string
+        required: false
+        default: 'CRITICAL'
+
+jobs:
+  analyser:
+    name: Trivy
+    runs-on: ${{ fromJSON(inputs.runner) }}
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      # actions/checkout v7, epingle par empreinte de commit (relue le 2026-12-14).
+      - name: Recuperer le depot
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - name: Analyser
+        env:
+          TRIVY: aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36
+          DOSSIER: ${{ inputs.dossier }}
+          IMAGE: ${{ inputs.image }}
+          SEVERITES: ${{ inputs.severites }}
+          SEUIL: ${{ inputs.seuil_echec }}
+          TRIVY_USERNAME: ${{ github.actor }}
+          TRIVY_PASSWORD: ${{ github.token }}
+        run: |
+          # Sans `-e`, que GitHub pose par defaut : chaque echec est traite et nomme ci-dessous.
+          set -uo pipefail
+          set +e
+          sortie="$RUNNER_TEMP/trivy-rapports"
+          rm -rf "$sortie"
+          mkdir -p "$sortie"
+          pannes=0
+
+          if [ ! -d "$DOSSIER" ]; then
+            echo "::error::Le dossier '$DOSSIER' n'existe pas dans le depot."
+            exit 1
+          fi
+
+          # Manifestes presents, pour verifier ensuite que Trivy les a bien vus.
+          find "$DOSSIER" \( -name .git -o -name node_modules -o -name vendor -o -name .venv \) -prune -o -type f \
+            \( -name package-lock.json -o -name yarn.lock -o -name pnpm-lock.yaml -o -name bun.lock \
+               -o -name 'requirements*.txt' -o -name poetry.lock -o -name Pipfile.lock -o -name uv.lock \
+               -o -name Cargo.lock -o -name go.mod -o -name composer.lock -o -name Gemfile.lock \
+               -o -name pom.xml -o -name gradle.lockfile -o -name pubspec.lock \) -print \
+            | sed "s|^$DOSSIER/||; s|^\./||" | sort > "$sortie/manifestes.txt"
+          echo "Manifestes presents : $(wc -l < "$sortie/manifestes.txt")"
+          cat "$sortie/manifestes.txt"
+
+          # lancer <nom> <copier: oui|non> <identifiants: oui|non> <arguments trivy...>
+          # Le rapport sort par `docker cp`, jamais par un montage, pour la raison donnee en tete.
+          # ⛔ Les identifiants valent pour TOUS les registres que Trivy contacte : ils ne sont
+          # transmis que pour une image de ghcr.io, sinon le jeton GitHub partirait chez un tiers.
+          lancer() {
+            local nom="$1" copier="$2" identifiants="$3"
+            shift 3
+            local cid rc
+            local env_id=()
+            if [ "$identifiants" = oui ]; then
+              env_id=(-e TRIVY_USERNAME -e TRIVY_PASSWORD)
+            fi
+            if ! cid=$(docker create "${env_id[@]}" "$TRIVY" "$@" \
+                  --scanners vuln --ignore-unfixed --severity "$SEVERITES" \
+                  --format json --output /tmp/rapport.json --exit-code 0); then
+              echo "::error::Trivy ($nom) : le conteneur n'a pas pu etre cree. Rien n'a ete analyse."
+              return 1
+            fi
+            if [ "$copier" = oui ] && ! docker cp "$DOSSIER/." "$cid:/src"; then
+              echo "::error::Trivy ($nom) : copie des fichiers impossible. Rien n'a ete analyse."
+              docker rm -f "$cid" >/dev/null
+              return 1
+            fi
+            docker start -a "$cid"
+            rc=$?
+            if [ "$rc" -ne 0 ] || ! docker cp "$cid:/tmp/rapport.json" "$sortie/$nom.json"; then
+              echo "::error::Trivy ($nom) a echoue (code $rc) : c'est une PANNE de l'analyse, pas une absence de faille."
+              docker rm -f "$cid" >/dev/null
+              return 1
+            fi
+            docker rm -f "$cid" >/dev/null
+          }
+
+          lancer dependances oui non fs /src || pannes=$((pannes + 1))
+          if [ -n "$IMAGE" ]; then
+            case "$IMAGE" in
+              ghcr.io/*) id=oui ;;
+              *) id=non ;;
+            esac
+            lancer image non "$id" image "$IMAGE" || pannes=$((pannes + 1))
+          fi
+
+          python3 - "$sortie" "$pannes" <<'PY'
+          import json, os, sys
+          from pathlib import Path
+
+          sortie, pannes = Path(sys.argv[1]), int(sys.argv[2])
+          rapportees = [s for s in os.environ["SEVERITES"].split(",") if s]
+          seuil = {s for s in os.environ["SEUIL"].split(",") if s}
+          image = os.environ["IMAGE"]
+          manifestes = [l for l in (sortie / "manifestes.txt").read_text().splitlines() if l]
+
+          failles, analyses = [], {}
+          for nom in ("dependances", "image"):
+              f = sortie / f"{nom}.json"
+              if not f.exists():
+                  continue
+              data = json.loads(f.read_text())
+              cibles = data.get("Results") or []
+              analyses[nom] = [r.get("Target", "") for r in cibles]
+              for r in cibles:
+                  for v in r.get("Vulnerabilities") or []:
+                      failles.append((nom, r.get("Target", ""), v))
+
+          lignes = ["## Analyse de securite (Trivy)", ""]
+          code = 0
+          if pannes:
+              lignes += [f"⛔ **{pannes} analyse(s) en panne** : leur resultat est INCONNU, pas vide.", ""]
+              code = 1
+
+          vus = set(analyses.get("dependances", []))
+          oublies = [m for m in manifestes if m not in vus]
+          if "dependances" in analyses:
+              lignes.append(f"Manifestes analyses : {len(vus)} ; presents dans le depot : {len(manifestes)}.")
+              if manifestes and not vus:
+                  print("::error::Le depot contient des manifestes mais Trivy n'en a analyse AUCUN : l'analyse n'a rien vu.")
+                  lignes.append("⛔ **Aucun manifeste analyse alors que le depot en contient** : resultat sans valeur.")
+                  code = 1
+              elif oublies:
+                  print(f"::warning::Manifestes non analyses par Trivy : {', '.join(oublies)}")
+                  lignes.append(f"⚠️ Non analyses (format non reconnu, ou sans version figee) : `{'`, `'.join(oublies)}`")
+              elif not manifestes:
+                  lignes.append("Aucun manifeste de dependances dans ce dossier.")
+          if image and "image" in analyses:
+              lignes.append(f"Image analysee : `{image}`.")
+          lignes.append("")
+
+          compte = {s: sum(1 for _, _, v in failles if v.get("Severity") == s) for s in rapportees}
+          lignes += ["| Severite | Failles corrigeables |", "|---|---|"]
+          lignes += [f"| {s} | {compte[s]} |" for s in rapportees]
+          lignes.append("")
+
+          bloquantes = [x for x in failles if x[2].get("Severity") in seuil]
+          if failles:
+              ordre = {s: i for i, s in enumerate(["CRITICAL", "HIGH", "MEDIUM", "LOW", "UNKNOWN"])}
+              failles.sort(key=lambda x: (ordre.get(x[2].get("Severity"), 9), x[2].get("PkgName", "")))
+              lignes += ["| Severite | Faille | Paquet | Installe | Corrige en | Ou |", "|---|---|---|---|---|---|"]
+              for nom, cible, v in failles[:60]:
+                  lignes.append(
+                      f"| {v.get('Severity')} | {v.get('VulnerabilityID')} | {v.get('PkgName')} | "
+                      f"{v.get('InstalledVersion')} | {v.get('FixedVersion')} | {nom} : `{cible}` |")
+              if len(failles) > 60:
+                  lignes.append(f"| | ... et {len(failles) - 60} autres | | | | |")
+              lignes.append("")
+              for nom, cible, v in bloquantes[:10]:
+                  print(f"::error::{v.get('Severity')} {v.get('VulnerabilityID')} dans {v.get('PkgName')} "
+                        f"{v.get('InstalledVersion')} (corrige en {v.get('FixedVersion')}), {nom} : {cible}")
+
+          if bloquantes:
+              lignes.append(f"⛔ **{len(bloquantes)} faille(s) au seuil d'echec ({', '.join(sorted(seuil))})** : monter les versions indiquees.")
+              code = 1
+          elif not seuil:
+              lignes.append("Mode rapport seul (`seuil_echec` vide) : le job ne tombe que sur une panne de l'analyse.")
+          else:
+              lignes.append(f"✅ Aucune faille corrigeable au seuil d'echec ({', '.join(sorted(seuil))}).")
+
+          texte = "\n".join(lignes) + "\n"
+          print(texte)
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as s:
+              s.write(texte)
+          sys.exit(code)
+          PY

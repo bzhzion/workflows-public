@@ -1,0 +1,2 @@
+# Temoin sain, jamais installe : prouve que security-scan.yml passe sans faille connue.
+PyYAML==6.0.2

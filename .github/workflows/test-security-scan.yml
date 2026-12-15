@@ -1,16 +1,31 @@
 name: Test de security-scan
 
-# Prouve le controle dans les deux sens, a relancer apres toute modification de
-# security-scan.yml. Declenchement manuel seulement : le cas « vulnerable » DOIT etre rouge, et un
-# rouge attendu sur chaque push finirait par etre ignore.
+# Prouve le controle et ses notifications, a relancer apres toute modification de
+# security-scan.yml. Declenchement manuel seulement. Notifications sur `mon-test`, jamais sur le
+# topic de production.
 #
-# Resultat attendu :
-#   sain        vert   (aucune faille sur le temoin)
-#   vulnerable  ROUGE  (PyYAML 5.3, CVE-2020-14343 critique)
-#   image       vert   (image publique, rapport seul, prouve le chemin `image` sans identifiants)
+# Sequence a jouer, resultat attendu (lire le resume de chaque job) :
+#
+# 1. Lancer avec `evolution` = tests/securite/sain
+#      sain        vert, aucune notification (memoire vide, rien trouve)
+#      vulnerable  vert, notification « Etat des lieux » priorite 2 a la PREMIERE execution,
+#                  puis « Rien de nouveau » aux suivantes
+#      image       vert, image publique lue sans identifiant ; « Etat des lieux » a la premiere
+#      panne       ROUGE, notification « Analyse en panne » (image inexistante)
+#      evolution   vert, aucune notification
+# 2. Relancer avec `evolution` = tests/securite/vulnerable
+#      evolution   vert, notification « Nouvelles failles » priorite 4 (critique)
+# 3. Relancer encore avec tests/securite/vulnerable
+#      evolution   vert, « Rien de nouveau », aucune notification
 
 on:
   workflow_dispatch:
+    inputs:
+      evolution:
+        description: Dossier analyse par le cas `evolution`.
+        type: choice
+        options: [tests/securite/sain, tests/securite/vulnerable]
+        default: tests/securite/sain
 
 # Le workflow appele demande ces deux droits : l'appelant doit les accorder, sinon GitHub refuse.
 permissions:
@@ -22,15 +37,46 @@ jobs:
     uses: ./.github/workflows/security-scan.yml
     with:
       dossier: tests/securite/sain
+      topic: mon-test
+      memoire: test-sain
+    secrets:
+      NTFY_TOKEN: ${{ secrets.NTFY_TOKEN }}
 
   vulnerable:
     uses: ./.github/workflows/security-scan.yml
     with:
       dossier: tests/securite/vulnerable
+      topic: mon-test
+      memoire: test-vulnerable
+    secrets:
+      NTFY_TOKEN: ${{ secrets.NTFY_TOKEN }}
 
   image:
     uses: ./.github/workflows/security-scan.yml
     with:
       dossier: tests/securite/sain
-      image: alpine:3.10
-      seuil_echec: ''
+      images: alpine:3.10
+      severites: CRITICAL
+      topic: mon-test
+      memoire: test-image
+    secrets:
+      NTFY_TOKEN: ${{ secrets.NTFY_TOKEN }}
+
+  panne:
+    uses: ./.github/workflows/security-scan.yml
+    with:
+      dossier: tests/securite/sain
+      images: ghcr.io/bzhzion/image-qui-n-existe-pas:latest
+      topic: mon-test
+      memoire: test-panne
+    secrets:
+      NTFY_TOKEN: ${{ secrets.NTFY_TOKEN }}
+
+  evolution:
+    uses: ./.github/workflows/security-scan.yml
+    with:
+      dossier: ${{ inputs.evolution }}
+      topic: mon-test
+      memoire: test-evolution
+    secrets:
+      NTFY_TOKEN: ${{ secrets.NTFY_TOKEN }}

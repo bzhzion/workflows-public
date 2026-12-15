@@ -233,7 +233,7 @@ jobs:
           cle = lambda ou, v: f"{v.get('VulnerabilityID')}|{v.get('PkgName')}|{ou}"
           actuelles = {cle(ou, v): (ou, v) for ou, v in failles}
           premiere = not etat_prec.exists()
-          deja = set() if premiere else set(etat_prec.read_text().splitlines())
+          deja = set() if premiere else {l for l in etat_prec.read_text().splitlines() if l}
           nouvelles = [actuelles[k] for k in sorted(actuelles) if k not in deja]
           corrigees = len(deja - set(actuelles)) if not premiere else 0
 

@@ -70,11 +70,11 @@ on:
         default: ''
       topic:
         description: >-
-          Topic ntfy des notifications. ⚠️ 'mon-test' le temps du deploiement sur le parc (2026-12-15),
-          puis 'mon-securite'. Le topic entre dans la cle de memoire : changer de topic repart a zero.
+          Topic ntfy des notifications ('mon-test' pour un essai). Le topic entre dans la cle de
+          memoire : changer de topic repart a zero, par un nouvel etat des lieux.
         type: string
         required: false
-        default: 'mon-test'
+        default: 'mon-securite'
       memoire:
         description: >-
           Nom de la memoire des failles vues. A distinguer seulement si un meme depot appelle ce

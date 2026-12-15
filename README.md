@@ -52,15 +52,31 @@ Secrets : `AXOLOTL_PACMAN_KEY`, `AXOLOTL_HOST`, `AXOLOTL_USER`.
 
 Cherche par Trivy les failles **connues et corrigeables** dans les dépendances déclarées du
 dépôt appelant (fichiers de verrouillage, `requirements.txt`…) et, si on le lui donne, dans une
-image publiée. Ne publie rien, ne modifie rien sur le runner. Rapport dans le résumé du job.
+des images publiées. Ne publie rien, ne modifie rien sur le runner. Rapport dans le résumé du
+job, et **notification ntfy** de ce qui est nouveau : rien à surveiller dans GitHub.
 
 | Entrée | Défaut | Rôle |
 |---|---|---|
 | `runner` | `"ubuntu-latest"` | JSON pour `runs-on` ; dépôt privé : `["self-hosted","Linux","X64","docker"]` |
 | `dossier` | `.` | dossier analysé |
-| `image` | vide | image à analyser ; privée sur ghcr.io : accorder `packages: read` |
+| `images` | vide | images à analyser, séparées par des espaces ; privées sur ghcr.io : `packages: read` |
 | `severites` | `CRITICAL,HIGH` | sévérités rapportées |
-| `seuil_echec` | `CRITICAL` | sévérités qui font échouer ; vide = rapport seul |
+| `seuil_echec` | vide | sévérités qui font échouer ; vide = rapport et notification seuls |
+| `topic` | `mon-securite` | topic ntfy ; `mon-test` pour un essai |
+| `memoire` | `principale` | nom de la mémoire, à changer seulement pour plusieurs appels dans un dépôt |
+
+Secret requis : `NTFY_TOKEN` (compte ntfy `monitoring`, écriture sur `mon-*`), posé **par
+dépôt** : sur une organisation gratuite, un secret d'organisation n'atteint pas un dépôt privé.
+
+Notification :
+
+- **Première exécution** : « état des lieux », priorité 2 (basse).
+- **Faille nouvelle** : priorité 4 s'il y a une critique, sinon 3. Rien de nouveau : silence.
+- **Panne** (image illisible, Trivy en échec) : priorité 4, à **chaque** exécution.
+- La mémoire des failles déjà vues vit dans le cache Actions (clé par topic et par `memoire`).
+  ⚠️ Un cache non lu 7 jours est purgé par GitHub : d'où une exécution programmée **deux fois
+  par semaine**. Mémoire perdue = un nouvel état des lieux, pas une avalanche d'alertes.
+- La mémoire n'est pas enregistrée après une panne ou un envoi raté : la faille sera redite.
 
 - ⛔ **Trivy est épinglé par empreinte, en conteneur, jamais par `trivy-action`** : en mars 2026,
   76 tags sur 77 de `trivy-action` ont été détournés pour voler les secrets des CI
@@ -70,16 +86,19 @@ image publiée. Ne publie rien, ne modifie rien sur le runner. Rapport dans le r
 - Une panne de Trivy fait échouer le job comme une panne, et un manifeste présent mais non
   analysé est nommé dans le rapport.
 - Les identifiants GitHub ne partent que vers ghcr.io : ils valent pour tous les registres.
-- **Brancher un dépôt en `seuil_echec: ''`**, relever, puis passer bloquant une fois à zéro.
-- `test-security-scan.yml` (manuel) prouve le contrôle : `sain` vert, `vulnerable` ROUGE,
-  `image` vert. À relancer après toute modification.
+- `seuil_echec` ne se pose qu'une fois le dépôt à zéro pour ces sévérités.
+- `test-security-scan.yml` (manuel, topic `mon-test`) prouve le contrôle : `sain` vert,
+  `vulnerable` ROUGE, `image` vert, `panne` ROUGE et notifiée, `evolution` notifie une faille
+  nouvelle puis se tait. À relancer après toute modification.
+- ⛔ **Les appelants du parc ne s'écrivent pas à la main** : `admin/scripts/brancher-securite.py`
+  les génère (runner, images, horaire) et pose le secret ; `--verifier` relève les écarts.
 
 ```yaml
 on:
   push:
     branches: [main]
   schedule:
-    - cron: '23 5 * * 1'
+    - cron: '23 1 * * 1,4'
   workflow_dispatch:
 permissions:
   contents: read
@@ -89,8 +108,9 @@ jobs:
     uses: bzhzion/workflows-public/.github/workflows/security-scan.yml@main
     with:
       runner: '["self-hosted","Linux","X64","docker"]'
-      image: ghcr.io/bzhzion/<produit>:latest
-      seuil_echec: ''
+      images: 'ghcr.io/bzhzion/<produit>:latest'
+    secrets:
+      NTFY_TOKEN: ${{ secrets.NTFY_TOKEN }}
 ```
 
 ## Appel

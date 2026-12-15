@@ -16,6 +16,13 @@ versions : les appelants épinglent `@main`.
   vert). Pilote sur un dépôt privé, runner self-hosted conteneurisé : vert, manifeste et image
   privée lus.
 
+- **`security-scan.yml` prévient par ntfy** (topic `mon-securite`, secret `NTFY_TOKEN` requis) :
+  état des lieux à la première exécution, puis seulement les failles nouvelles et les pannes.
+  Mémoire des failles vues dans le cache Actions. Entrée `image` remplacée par `images`
+  (plusieurs images), `seuil_echec` vide par défaut. Prouvé sur `test-security-scan.yml`
+  (runs 49640053045, 49640293270, 49640590016), déployé sur 77 dépôts du parc sur `mon-test`
+  (77 runs verts), puis défaut passé à `mon-securite`.
+
 - **`publish-apt.yml` et `publish-pacman.yml`**, déplacés depuis un dépôt privé de
   l'organisation : un dépôt public ne peut pas appeler un workflow réutilisable privé, et
   GitHub refuse alors le fichier appelant tout entier (« workflow was not found ») sans lancer

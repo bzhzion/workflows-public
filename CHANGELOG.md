@@ -9,6 +9,12 @@ versions : les appelants épinglent `@main`.
 
 ### Ajouté
 
+- **`mobile-publish-ios.yml` et `mobile/publish_ios.py`** : la publication App Store des apps
+  mobiles, jusqu'ici copiée dans chaque dépôt d'app (16 copies, toutes différentes). Réunit la
+  base commune, les deux correctifs de première publication (version en préparation renumérotée,
+  pas de notes de version) et l'envoi des captures décrit par `store-listing/captures.json`,
+  relu par MD5. Mode `essai` sans écriture. Une version déjà en vente s'arrête sans rien faire.
+
 - **`security-scan.yml`** : failles connues et corrigeables des dépendances et d'une image, par
   Trivy 0.77.0 épinglé par empreinte et lancé en conteneur (`docker cp`, pas de montage). Échoue
   sur une panne de l'outil comme sur une faille au seuil. **`test-security-scan.yml`** le prouve

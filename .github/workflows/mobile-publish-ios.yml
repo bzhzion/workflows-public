@@ -1,0 +1,84 @@
+name: Publier une app iOS (App Store review)
+
+# Workflow réutilisable : soumet en review le dernier build d'une version, captures comprises
+# (store-listing/captures.json de l'app). Le script vit dans ce dépôt (mobile/publish_ios.py) :
+# une seule copie pour tout le parc. Aucun secret ici : la clé App Store Connect arrive de
+# l'appelant.
+
+on:
+  workflow_call:
+    inputs:
+      bundle-id:
+        description: "Bundle ID de l'app (org.breizhzion.xxx)"
+        type: string
+        required: true
+      version:
+        description: "Version a publier, son build doit deja etre sur TestFlight"
+        type: string
+        required: true
+      notes:
+        description: "Notes de version (What's New). Vide = « Corrections et ameliorations. »"
+        type: string
+        required: false
+        default: ''
+      essai:
+        description: "Lire et dire ce qui serait fait, sans rien ecrire chez Apple"
+        type: boolean
+        required: false
+        default: false
+      environnement:
+        description: "Environnement GitHub qui porte les secrets ASC_* (vide = secrets du depot). secrets: inherit ne transmet PAS ceux d'un environnement."
+        type: string
+        required: false
+        default: ''
+    # Pas « required » : une app qui les tient dans un environnement (entrée `environnement`) ne
+    # peut pas les transmettre par secrets: inherit, et le job les lit alors dans cet
+    # environnement. Le script échoue lui-même si l'un d'eux manque.
+    secrets:
+      ASC_KEY_ID:
+        required: false
+      ASC_ISSUER_ID:
+        required: false
+      ASC_PRIVATE_KEY:
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  publier:
+    name: Publier sur App Store Connect
+    runs-on: [self-hosted, linux, x64, eas, android]
+    environment: ${{ inputs.environnement }}
+    timeout-minutes: 20
+    steps:
+      - name: Checkout de l'app
+        uses: actions/checkout@v7
+
+      - name: Checkout du script commun
+        uses: actions/checkout@v7
+        with:
+          repository: bzhzion/workflows-public
+          ref: main
+          path: .workflows-public
+
+      - name: Installer les dependances Python
+        run: |
+          pip3 install --quiet --break-system-packages cryptography \
+            || pip3 install --quiet cryptography
+
+      - name: Publier
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_PRIVATE_KEY: ${{ secrets.ASC_PRIVATE_KEY }}
+          BUNDLE_ID: ${{ inputs.bundle-id }}
+          VERSION: ${{ inputs.version }}
+          NOTES: ${{ inputs.notes }}
+          ESSAI: ${{ inputs.essai }}
+        run: |
+          if [ "$ESSAI" = "true" ]; then
+            python3 .workflows-public/mobile/publish_ios.py "$VERSION" "$NOTES" --essai
+          else
+            python3 .workflows-public/mobile/publish_ios.py "$VERSION" "$NOTES"
+          fi

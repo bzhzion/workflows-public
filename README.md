@@ -113,7 +113,51 @@ jobs:
       NTFY_TOKEN: ${{ secrets.NTFY_TOKEN }}
 ```
 
+## `mobile-publish-ios.yml`
+
+Soumet en review App Store le dernier build d'une version d'une app mobile, par le script
+`mobile/publish_ios.py` de ce dépôt (une seule copie pour toutes les apps). Rattache le build,
+écrit les notes de version (sauf à la première publication, où Apple les refuse), renumérote une
+version encore en préparation, remplace les captures, puis soumet. Une version déjà en vente
+s'arrête sans rien faire.
+
+| Entrée | Défaut | Rôle |
+|---|---|---|
+| `bundle-id` | requis | identifiant de l'app |
+| `version` | requis | version à publier, son build déjà sur TestFlight |
+| `notes` | `''` | notes de version, contrôlées par le `scripts/garde_notes.py` de l'app |
+| `essai` | `false` | lit tout et dit ce qui serait fait, sans rien écrire chez Apple |
+| `environnement` | `''` | environnement GitHub qui porte les secrets, quand l'app les y range |
+
+Secrets : `ASC_KEY_ID`, `ASC_ISSUER_ID`, `ASC_PRIVATE_KEY`.
+
+**Captures** : seulement si l'app a `store-listing/captures.json`, qui dit quel dossier donne
+quel type d'écran dans quelle langue :
+
+```json
+{"ios": {"APP_IPHONE_67": {"fr-FR": "store-listing/ios"},
+         "APP_IPAD_PRO_3GEN_129": {"fr-FR": "store-listing/ios/ipad"}}}
+```
+
+Chaque dossier donne des PNG nommés `NN-nom.png` (l'ordre de la fiche), en RGB sans alpha. Le
+script compare les MD5 et l'ordre à ceux en ligne : un jeu déjà à jour n'est pas touché, un jeu
+différent est remplacé puis relu. ⛔ **Sans ce fichier, les captures ne sont pas touchées**, et
+c'est voulu : Apple recopie dans chaque nouvelle version celles de la précédente, et une app dont
+les captures en ligne ne sont pas dans son dépôt les perdrait.
+
 ## Appel
+
+```yaml
+jobs:
+  publier:
+    uses: bzhzion/workflows-public/.github/workflows/mobile-publish-ios.yml@main
+    with:
+      bundle-id: org.exemple.app
+      version: ${{ inputs.version }}
+      notes: ${{ inputs.notes }}
+      essai: ${{ inputs.essai }}
+    secrets: inherit
+```
 
 ```yaml
 jobs:

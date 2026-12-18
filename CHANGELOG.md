@@ -9,6 +9,7 @@ versions : les appelants épinglent `@main`.
 
 ### Ajouté
 
+- `publish_ios.py` : un dossier à `null` dans `captures.json` vide l'emplacement de captures (supprimé puis relu), pour qu'un changement de taille d'iPhone ne laisse pas l'ancien en ligne.
 - **`mobile-publish-ios.yml` et `mobile/publish_ios.py`** : la publication App Store des apps
   mobiles, jusqu'ici copiée dans chaque dépôt d'app (16 copies, toutes différentes). Réunit la
   base commune, les deux correctifs de première publication (version en préparation renumérotée,

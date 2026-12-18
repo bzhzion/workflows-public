@@ -139,6 +139,9 @@ quel type d'écran dans quelle langue :
          "APP_IPAD_PRO_3GEN_129": {"fr-FR": "store-listing/ios/ipad"}}}
 ```
 
+Un dossier à `null` VIDE l'emplacement (`"APP_IPHONE_61": {"fr-FR": null}`) : à poser quand une
+app change de taille d'iPhone, car Apple recopie tous les emplacements d'une version à l'autre.
+
 Chaque dossier donne des PNG nommés `NN-nom.png` (l'ordre de la fiche), en RGB sans alpha. Le
 script compare les MD5 et l'ordre à ceux en ligne : un jeu déjà à jour n'est pas touché, un jeu
 différent est remplacé puis relu. ⛔ **Sans ce fichier, les captures ne sont pas touchées**, et

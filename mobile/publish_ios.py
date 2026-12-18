@@ -158,10 +158,14 @@ def synchroniser_captures(token, version_id, state):
         config = json.load(f).get("ios", {})
     # Les fichiers sont lus et contrôlés même quand rien ne sera envoyé : une erreur de
     # configuration se voit dès l'essai, pas le jour de la soumission.
-    voulu = {(t, loc): captures_du_dossier(d) for t, par_loc in config.items() for loc, d in par_loc.items()}
+    # Un dossier à null VIDE l'emplacement : Apple recopie tous les emplacements d'une version à
+    # l'autre, donc une app qui change de taille d'iPhone garderait sinon l'ancien en ligne.
+    voulu = {(t, loc): (captures_du_dossier(d) if d is not None else [])
+             for t, par_loc in config.items() for loc, d in par_loc.items()}
     for (t, loc), fichiers in sorted(voulu.items()):
         tailles = sorted({f[3] for f in fichiers})
-        print(f"Captures {t} {loc} : {len(fichiers)} dans le depot, tailles {tailles}")
+        print(f"Captures {t} {loc} : " + (f"{len(fichiers)} dans le depot, tailles {tailles}" if fichiers
+                                           else "emplacement a vider"))
     if state not in MODIFIABLES:
         print(f"Captures : version en etat {state}, fiche non modifiable, rien envoye.")
         return
@@ -179,6 +183,14 @@ def synchroniser_captures(token, version_id, state):
             continue
         if ESSAI:
             print(f"[essai] Captures {type_ecran} {locale} : {len(en_ligne)} en ligne remplacees par {len(fichiers)}.")
+            continue
+        if not fichiers:
+            api("DELETE", f"/appScreenshotSets/{set_id}", token)
+            restants = {s["attributes"]["screenshotDisplayType"] for s in api(
+                "GET", f"/appStoreVersionLocalizations/{locs[locale]}/appScreenshotSets", token)["data"]}
+            if type_ecran in restants:
+                raise SystemExit(f"Captures {type_ecran} {locale} : emplacement toujours present apres suppression")
+            print(f"Captures {type_ecran} {locale} : emplacement vide ({len(en_ligne)} retirees), relu.")
             continue
         if set_id is None:
             set_id = api("POST", "/appScreenshotSets", token, {"data": {

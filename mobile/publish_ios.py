@@ -203,9 +203,18 @@ def synchroniser_captures(token, version_id, state):
             api("DELETE", f"/appScreenshots/{s['id']}", token)
         for nom, contenu, md5, _ in fichiers:
             envoyer_capture(token, set_id, nom, contenu, md5)
-        relu = api("GET", f"/appScreenshotSets/{set_id}/appScreenshots", token)["data"]
-        if [s["attributes"].get("sourceFileChecksum") for s in relu] != attendu:
-            raise SystemExit(f"Captures {type_ecran} {locale} : la fiche relue ne correspond pas au depot")
+        # Apple traite les fichiers après la confirmation : une relecture immédiate peut voir
+        # un état intermédiaire (Carriole 1.19.2, 2026-12-18 : échec à la relecture, fiche
+        # conforme quelques minutes plus tard). On relit jusqu'à 2 minutes avant de conclure.
+        for essai_relecture in range(24):
+            relu_md5 = [s["attributes"].get("sourceFileChecksum") for s in
+                        api("GET", f"/appScreenshotSets/{set_id}/appScreenshots", token)["data"]]
+            if relu_md5 == attendu:
+                break
+            time.sleep(5)
+        else:
+            raise SystemExit(f"Captures {type_ecran} {locale} : la fiche relue ne correspond pas au depot "
+                             f"(relu {relu_md5}, attendu {attendu})")
         print(f"Captures {type_ecran} {locale} : {len(fichiers)} envoyees et relues.")
 
 

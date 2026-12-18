@@ -7,6 +7,10 @@ versions : les appelants épinglent `@main`.
 
 ## [Unreleased]
 
+### Corrigé
+
+- `publish_ios.py` : la relecture des captures après envoi réessaie pendant 2 minutes au plus, car Apple traite les fichiers après la confirmation (Carriole 1.19.2 échouait alors que la fiche était conforme), et le message d'échec donne les empreintes lues et attendues.
+
 ### Ajouté
 
 - `publish_ios.py` : un dossier à `null` dans `captures.json` vide l'emplacement de captures (supprimé puis relu), pour qu'un changement de taille d'iPhone ne laisse pas l'ancien en ligne.

@@ -36,7 +36,8 @@ import urllib.request
 BASE = "https://api.appstoreconnect.apple.com/v1"
 CONFIG_CAPTURES = os.path.join("store-listing", "captures.json")
 # États d'une version dont la fiche se modifie encore.
-MODIFIABLES = {"PREPARE_FOR_SUBMISSION", "DEVELOPER_REJECTED", "REJECTED", "METADATA_REJECTED"}
+MODIFIABLES = {"PREPARE_FOR_SUBMISSION", "DEVELOPER_REJECTED", "REJECTED", "METADATA_REJECTED",
+               "INVALID_BINARY"}
 # États d'une version qui a été en vente : l'app a alors un historique, et des « Nouveautés ».
 PUBLIEES = {"READY_FOR_SALE", "REPLACED_WITH_NEW_VERSION", "REMOVED_FROM_SALE",
             "DEVELOPER_REMOVED_FROM_SALE"}

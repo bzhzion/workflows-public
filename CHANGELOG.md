@@ -7,6 +7,10 @@ versions : les appelants épinglent `@main`.
 
 ## [Unreleased]
 
+### Modifié
+
+- Adresse du siège de l'association : 2 rue Maria Casarès, 69100 Villeurbanne (nouveau SIRET 488 930 819 00047).
+
 ### Corrigé
 
 - `publish_ios.py` : la relecture des captures après envoi réessaie pendant 2 minutes au plus, car Apple traite les fichiers après la confirmation (Carriole 1.19.2 échouait alors que la fiche était conforme), et le message d'échec donne les empreintes lues et attendues.
